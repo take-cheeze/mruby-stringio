@@ -23,8 +23,32 @@ mrb_value mrb_str_byte_subseq(mrb_state *mrb, mrb_value str, mrb_int beg, mrb_in
 
 #if MRUBY_RELEASE_NO >= 30000
 #include "mruby/presym.h"
+/* By symbol: a build without presym names (MRB_NO_PRESYM_NAMES) interns no name at run time. */
+/* Pasted here, not passed on to MRB_SYM: a name that is also a C macro (SEEK_SET) must not expand first. The presym
+   scan reads each name as its tagged spelling. */
+#ifdef MRB_PRESYM_SCANNING
+#define STRIO_CLASS_GET(name) MRB_PRESYM_SCANNING_TAGGED(#name)
+#define STRIO_CLASS_DEFINED(name) MRB_PRESYM_SCANNING_TAGGED(#name)
+#define STRIO_DEFINE_CLASS(name, super) MRB_PRESYM_SCANNING_TAGGED(#name) (super)
+#define STRIO_DEFINE_CONST(c, name, v) MRB_PRESYM_SCANNING_TAGGED(#name) (c) (v)
+#define STRIO_FUNCALL(recv, name, ...) MRB_PRESYM_SCANNING_TAGGED(#name) (recv) (__VA_ARGS__)
+#define STRIO_CONVERT(val, type, tname, method) MRB_PRESYM_SCANNING_TAGGED(#method) (val)
+#else
+#define STRIO_CLASS_GET(name) mrb_class_get_id(mrb, MRB_SYM__##name)
+#define STRIO_CLASS_DEFINED(name) mrb_class_defined_id(mrb, MRB_SYM__##name)
+#define STRIO_DEFINE_CLASS(name, super) mrb_define_class_id(mrb, MRB_SYM__##name, super)
+#define STRIO_DEFINE_CONST(c, name, v) mrb_define_const_id(mrb, c, MRB_SYM__##name, v)
+#define STRIO_FUNCALL(recv, name, ...) mrb_funcall_id(mrb, recv, MRB_SYM__##name, __VA_ARGS__)
+#define STRIO_CONVERT(val, type, tname, method) mrb_type_convert(mrb, val, type, MRB_SYM__##method)
+#endif
 #else
 #define MRB_IVSYM(s) mrb_intern_lit(mrb, "@"#s)
+#define STRIO_CLASS_GET(name) mrb_class_get(mrb, #name)
+#define STRIO_CLASS_DEFINED(name) mrb_class_defined(mrb, #name)
+#define STRIO_DEFINE_CLASS(name, super) mrb_define_class(mrb, #name, super)
+#define STRIO_DEFINE_CONST(c, name, v) mrb_define_const(mrb, c, #name, v)
+#define STRIO_FUNCALL(recv, name, ...) mrb_funcall(mrb, recv, #name, __VA_ARGS__)
+#define STRIO_CONVERT(val, type, tname, method) mrb_convert_type(mrb, val, type, #tname, #method)
 #endif
 
 #define FMODE_READABLE              0x0001
@@ -34,7 +58,7 @@ mrb_value mrb_str_byte_subseq(mrb_state *mrb, mrb_value str, mrb_int beg, mrb_in
 #define FMODE_APPEND                0x0040
 
 #define stringio_iv_get(name) mrb_iv_get(mrb, self, MRB_IVSYM(name))
-#define E_IOERROR (mrb_class_get(mrb, "IOError"))
+#define E_IOERROR (STRIO_CLASS_GET(IOError))
 #define StringIO(self) get_strio(mrb, self)
 
 // For compatibility before https://github.com/mruby/mruby/pull/3340
@@ -92,12 +116,12 @@ check_modifiable(mrb_state *mrb, mrb_value self)
 static void
 mrb_syserr_fail(mrb_state *mrb, mrb_int no, const char *mesg) {
   struct RClass *sce;
-  if (mrb_class_defined(mrb, "SystemCallError")) {
-    sce = mrb_class_get(mrb, "SystemCallError");
+  if (STRIO_CLASS_DEFINED(SystemCallError)) {
+    sce = STRIO_CLASS_GET(SystemCallError);
     if (mesg) {
-      mrb_funcall(mrb, mrb_obj_value(sce), "_sys_fail", 2, mrb_fixnum_value(no), mrb_str_new_cstr(mrb, mesg));
+      STRIO_FUNCALL(mrb_obj_value(sce), _sys_fail, 2, mrb_fixnum_value(no), mrb_str_new_cstr(mrb, mesg));
     } else {
-      mrb_funcall(mrb, mrb_obj_value(sce), "_sys_fail", 1, mrb_fixnum_value(no));
+      STRIO_FUNCALL(mrb_obj_value(sce), _sys_fail, 1, mrb_fixnum_value(no));
     }
   } else {
     mrb_raise(mrb, E_RUNTIME_ERROR, mesg);
@@ -240,7 +264,7 @@ strio_init(mrb_state *mrb, mrb_value self, mrb_int argc, mrb_value *argv)
   ptr = (struct StringIO*)DATA_PTR(self);
   if (ptr) {
     /* reopen */
-    mrb_funcall(mrb, mrb_iv_get(mrb, self, MRB_IVSYM(string)), "replace", 1, string);
+    STRIO_FUNCALL(mrb_iv_get(mrb, self, MRB_IVSYM(string)), replace, 1, string);
   } else {
     /* initialize */
     ptr = stringio_alloc(mrb);
@@ -274,7 +298,7 @@ stringio_copy(mrb_state *mrb, mrb_value copy, mrb_value orig)
   mrb_value flags;
   mrb_value string;
 
-  orig = mrb_convert_type(mrb, orig, MRB_TT_DATA, "StringIO", "to_strio");
+  orig = STRIO_CONVERT(orig, MRB_TT_DATA, StringIO, to_strio);
   if (&copy == &orig) return copy;
   ptr = StringIO(orig);
   if (mrb_data_check_get_ptr(mrb, copy, &mrb_stringio_type)) {
@@ -731,7 +755,7 @@ static const mrb_mt_entry stringio_rom_entries[] = {
 void
 mrb_mruby_stringio_gem_init(mrb_state* mrb)
 {
-  struct RClass *stringio = mrb_define_class(mrb, "StringIO", mrb->object_class);
+  struct RClass *stringio = STRIO_DEFINE_CLASS(StringIO, mrb->object_class);
   MRB_SET_INSTANCE_TT(stringio, MRB_TT_DATA);
 #ifdef MRB_MT_ENTRY
   MRB_MT_INIT_ROM(mrb, stringio, stringio_rom_entries);
@@ -760,16 +784,16 @@ mrb_mruby_stringio_gem_init(mrb_state* mrb)
   mrb_define_method(mrb, stringio, "reopen", stringio_reopen, MRB_ARGS_ANY());
 #endif
 
-  struct RClass *io = mrb_define_class(mrb, "IO", mrb->object_class);
+  struct RClass *io = STRIO_DEFINE_CLASS(IO, mrb->object_class);
   /* Set I/O position from the beginning */
-  mrb_define_const(mrb, io, "SEEK_SET", mrb_fixnum_value(SEEK_SET));
+  STRIO_DEFINE_CONST(io, SEEK_SET, mrb_fixnum_value(SEEK_SET));
   /* Set I/O position from the current position */
-  mrb_define_const(mrb, io, "SEEK_CUR", mrb_fixnum_value(SEEK_CUR));
+  STRIO_DEFINE_CONST(io, SEEK_CUR, mrb_fixnum_value(SEEK_CUR));
   /* Set I/O position from the end */
-  mrb_define_const(mrb, io, "SEEK_END", mrb_fixnum_value(SEEK_END));
+  STRIO_DEFINE_CONST(io, SEEK_END, mrb_fixnum_value(SEEK_END));
 
-  struct RClass *io_error = mrb_define_class(mrb, "IOError", mrb->eStandardError_class);
-  mrb_define_class(mrb, "EOFError", io_error);
+  struct RClass *io_error = STRIO_DEFINE_CLASS(IOError, mrb->eStandardError_class);
+  STRIO_DEFINE_CLASS(EOFError, io_error);
 }
 
 void
